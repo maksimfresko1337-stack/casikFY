@@ -1,0 +1,293 @@
+# Combined Implementation Plan: Helper Bot Fixes & Enhancements (RU + EN)
+
+Generated: 2026-06-29
+Target: C:\Users\maksi\Downloads\archive-2026-06-26T091243Z\helper
+
+================================================================================
+  ЧАСТЬ 1 — НОВЫЙ ПЛАН (РУССКИЙ) — Исправления + Код-доработки
+================================================================================
+
+## 1. PvP-ограбление — Критические исправления
+
+Файлы: bot/handlers/work_game.py, bot/services/work_upgrades.py
+
+1.1 message.bot NameError в ветке PvP-боя
+- Строки ~1772, 1789 используют message.bot внутри CallbackQuery-хэндлера.
+  message не определён → NameError.
+- Fix: c.bot вместо message.bot.
+
+1.2 Баланс жертвы не списывается (PvP)
+- Сейчас грабителю сразу начисляется amount, потом 50/50 бой. Баланс
+  жертвы нигде не списывается → дублирование денег.
+- Fix: escrow/debit паттерн:
+  1) Списать amount с жертвы ДО боя.
+  2) Победа жертвы (бой) → вернуть amount.
+  3) Победа грабителя (побег) → оставить amount у грабителя.
+  4) Поимка без боя → вернуть amount жертве + штраф.
+
+1.3 Процент ограбления 50% → 10%
+- Найти расчёт PvP суммы (~882 строка).
+- Сейчас: amount = int(target_balance * 0.50) при balance < 100k.
+- Fix: amount = int(target_balance * 0.10). Cap min(100_000, ...).
+- Обновить хэлп-тексты, где упоминается 50%.
+
+1.4 Штраф при поимке
+- catch_chance_pct относится к PvE (rob treasury), не PvP.
+  Оставить как есть.
+
+## 2. /admin Управление играми — Ввод
+
+Файл: bot/handlers/bot_admin.py (GameMgmtStates, ~668–772)
+
+2.1 ibtn(ch[:30], ...) TypeError
+- ch это int, срез невозможен.
+- Fix: str(ch), либо title из БД.
+
+2.2 Отсутствует хэндлер для «Другой» (ручной ввод chat_id)
+- badm:gm_chat:other ждёт ввод, но нет message-хэндлера.
+- Fix: GameMgmtStates.waiting_chat message-хэндлер → парсит int,
+  проверяет all_approved(), переходит к waiting_amount.
+
+2.3 Нет approved-чатов
+- Пустой список → target_chat_id=None.
+- Fix: явный ответ «Нет подключённых чатов», очистка состояния.
+
+2.4 Обработка ошибок
+- Обернуть game_mgmt_user в try/except, отвечать на ошибку.
+
+## 3. Промокоды — Надёжность и UX
+
+Файлы: bot/handlers/game_admin.py, bot/handlers/work_game.py,
+        bot/services/games_settings.py
+
+3.1 Тихая ошибка при пустом admin_chat_id
+- Если chat_id is None → clear_input_state молча.
+- Fix: ответ «Сначала вызовите /amoder в чате», сохранить state.
+
+3.2 Валидация
+- Код: 3–20 символов, uppercase, без пробелов.
+- Сумма/мл: положительное целое.
+- При ошибке — понятный ре-промпт.
+
+3.3 Список и удаление промокодов
+- Callbacks: gadm:lin_promo:list, gadm:work_promo:list,
+  gadm:lin_promo:del:CODE.
+- Показывать uses count, кнопку удаления.
+
+3.4 Подтверждение создания
+- Интегрировать confirm-сервис (§5).
+
+## 4. Админ-панель в чате (/amoder → «В чате»)
+
+Файлы: bot/handlers/amoder.py, bot/keyboards.py
+
+4.1 Разблокировать adm_where:chat
+- Сейчас всегда «отключена».
+- Fix: бот шлёт панель как обычное сообщение в группе (reply или
+  отдельным сообщением), доступ: creator / mod 6 / founder.
+  Авто-удаление через 5 мин или кнопка «Свернуть».
+
+4.2 Колбэки только для opener
+- Все кнопки панели проверяют ensure_callback_owner.
+
+4.3 То же для /moder
+- mod_where:chat → панель для mod 3+.
+
+## 5. Система подтверждений
+
+Новый файл: bot/services/confirm_service.py
+
+5.1 Архитектура
+- pending_confirm: dict[(user_id, action_hash)] = {payload, ttl}
+- ask_confirm(user_id, chat_id, label, payload, ttl=60)
+  → inline «✅ Да / ❌ Отмена».
+- Callbacks: confirm:yes:<hash>, confirm:no:<hash>.
+
+5.2 Где интегрировать
+- PvP ограбление (подтвердить «Ограбить @user на ₽X?»).
+- gadm:work_treasury → confirm + сумма.
+- badm:gm_chat → confirm.
+- gadm:*_promo → confirm.
+- Массовые сбросы КД → confirm.
+- Модерация: бан >14д, амнистия, broadcast.
+
+5.3 UX
+- Таймаут отменяет confirm через TTL.
+
+## 6. UI/Дизайн: кнопки и панели
+
+Файлы: bot/keyboards.py, bot/texts.py, all *_admin.py keyboards.
+
+6.1 Переименования
+- PvP: «Прогнать вора» → «🛡 Отбить грабителя».
+- badm:gm_chat:* → str(chat_id) или title.
+- amoder_where_kb: «В чате(soon)» → «📋 В чате».
+- Убрать внутренние префиксы из пользовательского текста.
+
+6.2 Согласованность
+- ibtn() везде, подписи ≤20 символов.
+- Заголовки секций: emoji + CAPS.
+
+## 7. Код-доработки (рефакторинг, производительность, надёжность)
+
+Файлы: bot/services/work_economy.py, bot/database.py,
+        bot/handlers/work_game.py, bot/utils/callback_owner.py,
+        bot/keyboards.py
+
+7.1 Дубликат get_rate в work_economy.py
+- Два объявления (~78 и ~224). Вторая перезаписывает первую.
+- Fix: удалить дубликат, оставить одну функцию.
+
+7.2 Миграции схем в database.py
+- _migrate_work_schema / _migrate_mod_schema выполняют десятки ALTER
+  TABLE в цикле по чатам → при 100+ чатах сотни запросов.
+- Fix: CREATE TABLE вынести в init (уже есть), ALTER TABLE выполнять
+  только если pragma table_info показывает отсутствие колонки.
+  Добавить кэш проверки в runtime.
+
+7.3 Глобальные _pending_robbery / _pending_robbery_pvp
+- dict на уровне модуля — LocalStorage safe, но лучше централизовать.
+- Fix: вынести в bot/services/work_game.py как RobberyPendingService
+  с get/set/pop и TTL.
+
+7.4 Унификация send/edit в work_game.py
+- Смесь work_edit / safe_edit_text / c.message.edit_text / message.reply.
+- Fix: единый helper _send_or_edit(update: Message|CallbackQuery).
+
+7.5 Строгие типы в БД-хендлерах
+- database.py использует Any / dict[str, Any].
+- Fix: ввести WorkPlayerRow, ChatMemberRow, ChatMetaRow (TypedDict/dataclass).
+
+7.6 Защита от race condition
+- Последовательные SELECT + UPDATE в work_rob_from_treasury и
+  work_adjust_balance → возможна потеря обновлений.
+- Fix: атомарный UPDATE ... RETURNING или UPDATE с проверкой
+  balance + delta >= 0 и cursor.rowcount.
+
+================================================================================
+  ЧАСТЬ 2 — СТАРЫЙ ПЛАН (АНГЛИЙСКИЙ) — Исходный анализ
+================================================================================
+
+## 1. PvP Robbery — Critical Bug Fixes
+
+Files: bot/handlers/work_game.py, bot/services/work_upgrades.py
+
+1.1 message.bot NameError in PvP fight branch
+- Lines ~1772, 1789 use message.bot inside CallbackQuery handler.
+  message is not defined → NameError.
+- Fix: Replace message.bot with c.bot.
+
+1.2 Robbery steals from victim balance (PvP), not treasury
+- Current: robber credited amount immediately.
+  Victim balance never debited → money duplication.
+- Fix: escrow/debit pattern.
+
+1.3 Robbery percentage — reduce from 50% to 10%
+- Fix: amount = int(target_balance * 0.10).
+
+## 2. /admin Game Management — Input Handling
+
+File: bot/handlers/bot_admin.py (GameMgmtStates, ~668–772)
+
+2.1 ibtn(ch[:30], ...) TypeError on integer chat_id
+- Fix: str(ch) or chat title.
+
+2.2 Missing handler for manual chat_id input
+- Fix: GameMgmtStates.waiting_chat handler.
+
+2.3 No approved chats → target_chat_id=None
+- Fix: graceful message + clear state.
+
+2.4 Error handling in game_mgmt_user
+- Wrap try/except.
+
+## 3. Promo Code Creation
+
+Files: bot/handlers/game_admin.py, bot/handlers/work_game.py,
+       bot/services/games_settings.py
+
+3.1 Silent failure when admin_chat_id is empty
+- Fix: explicit reply.
+
+3.2 Input validation
+- Code 3–20 chars uppercase no spaces. Amount positive int.
+
+3.3 Promo listing & deletion
+- Callbacks gadm:lin_promo:list, gadm:work_promo:list,
+  gadm:lin_promo:del:CODE.
+
+3.4 Confirmation before creation
+- Wrap promo creation in confirm step.
+
+## 4. Admin Panel In-Chat
+
+Files: bot/handlers/amoder.py, bot/keyboards.py
+
+4.1 Unlock adm_where:chat
+- Fix: send panel as regular group message.
+
+4.2 Panel callbacks restricted to opener
+- ensure_callback_owner on all panel buttons.
+
+4.3 Same for /moder
+- mod_where:chat → panel in group for mod 3+.
+
+## 5. Confirmation System
+
+New file: bot/services/confirm_service.py
+
+5.1 Core
+- pending_confirm dict, ask_confirm, callbacks confirm:yes/no.
+
+5.2 Integration points
+- PvP robbery, gadm:work_treasury, badm:gm_chat, gadm:*_promo,
+  mass cooldown clears, moderation.
+
+5.3 UX
+- Timeout auto-cancel.
+
+## 6. UI/Design Pass
+
+6.1 Renames
+- PvP label, chat_id display, amoder_where_kb.
+
+6.2 Consistency
+- ibtn() uniform, short labels, emoji hierarchy.
+
+## 7. Moderation Feature Proposals
+Already done: feature_proposals_moderation.txt (A–J sections).
+
+## 8. Validation & Testing
+Manual matrix + static checks (message.bot, ch[:30]).
+
+## 9. Rollout Order
+1. PvP robbery fixes
+2. /admin game_mgmt
+3. Promo validation + listing
+4. Confirm service
+5. Panel in chat
+6. UI label pass
+
+================================================================================
+  СВОДКА / SUMMARY
+================================================================================
+
+Этот txt объединяет два плана в один файл:
+- Часть 1 (RU) — актуальный план с код-доработками: PvP-фиксы,
+  /admin ввод, промокоды, панель в чате, confirm-сервис, UI,
+  рефакторинг (дубликаты get_rate, миграции, pending_robbery,
+  race condition, типизация, унификация send/edit).
+- Часть 2 (EN) — исходный анализ тех же проблем.
+
+Общий порядок внедрения:
+1. PvP-ограбление (финансовая целостность).
+2. /admin game_mgmt input handling.
+3. Промокоды (валидация + листинг).
+4. Confirm-сервис (инфра).
+5. Панель в чате (UX).
+6. Код-доработки — после функциональных правок.
+7. UI-правка кнопок.
+
+Готов к финализации. Выберите:
+1. Finalize and save the plan
+2. Continue refining

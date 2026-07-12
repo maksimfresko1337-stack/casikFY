@@ -1,0 +1,4 @@
+334:     rows.append([ibtn("Назад", with_owner("adm:back", "◀️")])
+461:         [ibtn("Назад", with_owner("adm:settings", "◀️")]
+482:         [ibtn("Назад", with_owner("set:night", "◀️")]
+666:             ibtn("Назад", with_owner("adm:settings", "◀️")

@@ -1,0 +1,40 @@
+  1: def antiraid_settings_kb(ar: dict, owner_id: int | None = None) -> InlineKeyboardMarkup:
+  2:     reaction = ar.get("reaction", "mute")
+  3:     react_lbl = ANTIRAID_REACTION_LABELS.get(reaction, reaction)
+  4:     return InlineKeyboardMarkup(
+  5:         inline_keyboard=[
+  6:             [
+  7:                 InlineKeyboardButton(
+  8:                     text=f"{_toggle_label(ar.get('enabled'))} Режим",
+  9:                     callback_data=with_owner("sa:toggle", owner_id),
+ 10:                 )
+ 11:             ],
+ 12:             [
+ 13:                 InlineKeyboardButton(
+ 14:                     text=f"Порог: {ar.get('threshold', 10)}",
+ 15:                     callback_data=with_owner("sa:threshold", owner_id),
+ 16:                 ),
+ 17:                 InlineKeyboardButton(
+ 18:                     text=f"Окно: {ar.get('window_min', 5)}м",
+ 19:                     callback_data=with_owner("sa:window", owner_id),
+ 20:                 ),
+ 21:             ],
+ 22:             [
+ 23:                 InlineKeyboardButton(
+ 24:                     text=f"Реакция: {react_lbl}",
+ 25:                     callback_data=with_owner("sa:reaction", owner_id),
+ 26:                 ),
+ 27:                 InlineKeyboardButton(
+ 28:                     text=f"Откат: {ar.get('auto_off_min', 30)}м",
+ 29:                     callback_data=with_owner("sa:autooff", owner_id),
+ 30:                 ),
+ 31:             ],
+ 32:             [
+ 33:                 InlineKeyboardButton(text="Возраст", callback_data=with_owner("sa:age", owner_id)),
+ 34:                 InlineKeyboardButton(text="Аватар", callback_data=with_owner("sa:avatar", owner_id)),
+ 35:             ],
+ 36:             [InlineKeyboardButton(text=f"{e('◀️')} Назад", callback_data=with_owner("adm:settings", owner_id))],]
+ 37:         ]
+ 38:     )
+ 39: 
+ 40: 

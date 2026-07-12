@@ -1,0 +1,121 @@
+# BOT FUNCTIONS REFERENCE
+# UTF-8 · Helper Telegram Bot
+# Сгенерировано для администраторов и разработчиков.
+
+[SECTION] ПАНЕЛИ И КОМАНДЫ
+
+/panel, !панель, !п — панель пользователя (тег, статистика)
+/moder — панель модератора (стата, команды, репорты)
+/amoder — панель администратора чата (модераторы, настройки, игры)
+/admin — глобальная панель владельца бота (BOT_ADMIN_IDS)
+/channel — управление Telegram-каналами (ЛС)
+/tg — Telegram Business: профиль, автоответ, NFT
+
+[SECTION] МОДЕРАЦИЯ (ЧАТ)
+
++мут, +бан, +варн — санкции (reply или @user)
+-мут, -бан, -варн — снятие санкций
++админ, +преф — назначить модератора (reply, 6+ lvl / владелец)
+-админ — снять модератора
+/mats, /links — ручная проверка мата/ссылок (reply)
+созвать — созыв участников (3+ lvl, настраивается)
+общий сбор — уведомление всем (2+ lvl)
+наградить, награды — система наград (2+ lvl)
+правила — кнопка с URL правил чата
+кто админ, кто я, кто ты — информация об участниках
+топ, топ вся — топ активности
+
+[SECTION] МИНИ-ИГРА ЛИН
+
+«Лин» — игра с КД 12ч, рост «бутылки» (имя настраивается в /amoder)
+«Лин топ» — топ 10 по мл
+«Лин профиль» / «Лин кд» — профиль игрока
+«Лин промокод КОД» — активация промокода
+
+[SECTION] МИНИ-ИГРА Р (РАБОТА)
+
+«Р» / «К» — профиль работы и экономики
+Работа, ограбление, казино, бизнес-слоты
+«К профиль» — казино, владелец, акционеры
+Автоудаление игровых сообщений (настройка в /amoder)
+
+[SECTION] ЭКОНОМИКА
+
+Работа — доход, опыт, уровни
+Казна чата — пополнение при покупках (50%)
+Налоги: poor bonus / rich tax (scheduler)
+PvP-ограбление: КД 7д (грабитель), 3д (жертва)
+Казино: баланс владельца, акционеры, вывод с pending
+
+[SECTION] /amoder — НАСТРОЙКИ
+
+Модераторы — список, уровни 1–6
+Настройки — антирейд, антиспам, слова/сссылки, автомод, игры, комментарии, автоответ
+Настройки доступа — min level и панель (amoder/moder/off) per feature
+Правила — URL-кнопка
+Комментарии канала — ID канала, текст, вкл/выкл
+Управление играми — Лин/Р, промокоды, имя Лин
+
+[SECTION] /admin — ВЛАДЕЛЕЦ БОТА
+
+Мониторинг — статистика, тикеты, чаты
+Управление контентом — каналы, рассылки
+Пользователи — поиск по чатам
+Настройки — доступ к чатам, часовой пояс, тест ИИ, feature flags
+
+[SECTION] TELEGRAM BUSINESS
+
+/tg — подключение Business Connection
+[]Текст[]URL — inline-кнопки в исходящих сообщениях
+&& — несколько кнопок
+.молчать / .говори / .стата — режимы в чате
+NFT подарки — уведомления только unique (Market.app API)
+Антиспам ЛС — отключён (по плану)
+
+[SECTION] API И ИНТЕГРАЦИИ
+
+NFT_API_BASE_URL — https://api.marketapp.ws (default)
+NFT_API_KEY — Bearer для Market.app
+GET /v1/nfts/{address}/ — цена NFT (bot/services/nft_market.py)
+GET /v1/gifts/history/ — история подарков (bot/utils/market_api.py)
+AI — Groq / OpenRouter / OpenAI (AI_PROVIDER, bot/services/ai_service.py)
+GRAM курс — bot/services/gram_rate.py
+
+[SECTION] МОДУЛИ (ПУТИ)
+
+bot/handlers/chat.py — сообщения в группах
+bot/handlers/amoder.py — /amoder
+bot/handlers/moder.py — /moder
+bot/handlers/work_game.py — игра Р, казино, ограбления
+bot/handlers/business.py — Telegram Business
+bot/handlers/settings_admin.py — настройки чата
+bot/services/mod_levels.py — уровни и права
+bot/services/access_settings.py — доступ per feature
+bot/services/auto_moderation.py — автомод (спам + ИИ)
+bot/services/work_economy.py — экономика Р
+bot/services/casino_ownership.py — владение казино
+bot/database.py — SQLite чатов
+bot/db_admin.py — admin.db (CMS, каналы)
+
+[SECTION] БАЗА ДАННЫХ (КРАТКО)
+
+Per-chat SQLite: участники, модераторы, санкции, settings JSON
+settings JSON: antiraid, antispam, banned_words, automod, games,
+  channel_comments, access, chat_autoreply
+admin.db: cms_posts, cms_giveaways, channels, business connections
+Runtime keys: feature flags, ai, gukviks mute
+
+[SECTION] /admin — МОНИТОРИНГ ИГР
+
+/admin → Мониторинг → Мини-игры
+· Игроков Р (work_players) по всем чатам
+· Игроков Лин (lin_players)
+· Сумма casino_total_won / casino_total_lost
+· Сумма казны (work_chat_meta.treasury)
+
+[SECTION] СКРЫТЫЕ / АДМИН
+
++admin / +pref — повышение модератора через reply
+gadm:* — управление играми из /amoder
+badm:* — глобальная /admin панель
+Промокоды: КОД|сумма|лимит (max_activations)

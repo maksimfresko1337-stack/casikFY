@@ -1,0 +1,21 @@
+199:                 [ibtn("Изменить", with_owner("tag:edit", owner_id), "✏️")],
+200:                 [ibtn("Удалить", with_owner("tag:del", owner_id), "🗑")],
+201:                 [ibtn("Назад", with_owner("panel:back", owner_id), "◀️")],
+206:             [ibtn("Поставить", with_owner("tag:set", owner_id), "➕")],
+207:             [ibtn("Назад", with_owner("panel:back", owner_id), "◀️")],
+334:     rows.append([ibtn("Назад", with_owner("adm:back", owner_id), "◀️")])
+461:         [ibtn("Назад", with_owner("adm:settings", owner_id), "◀️")]
+482:         [ibtn("Назад", with_owner("set:night", owner_id), "◀️")]
+625:                 ibtn("{a[:18]}",)]
+627:                 ibtn("", f"awd:del:{chat_id}:{user_id}:{i}", "🗑"),
+688:                 ibtn("Обе выкл", with_owner("sg:both_off", owner_id),)]
+689:                 ibtn("Обе вкл", with_owner("sg:both_on", owner_id),)]
+699:             [ibtn("Управление Лин", with_owner("gadm:lin", owner_id), "🍾"],)]
+700:             [ibtn("Управление Р", with_owner("gadm:work", owner_id), "💼"],)]
+709:             [ibtn("Снять КД у всех", with_owner("gadm:lin_cd_all", owner_id), "⏱"],)]
+710:             [ibtn("Снять КД по тегу", with_owner("gadm:lin_cd_user", owner_id), "⏱"],)]
+711:             [ibtn("Создать промокод", with_owner("gadm:lin_promo", owner_id), "🎟"],)]
+720:             [ibtn("Снять КД ограбления у всех", with_owner("gadm:work_cd_all", owner_id), "⏱"],)]
+721:             [ibtn("Снять КД по тегу", with_owner("gadm:work_cd_user", owner_id), "⏱"],)]
+722:             [ibtn("Пополнить казну", with_owner("gadm:work_treasury", owner_id), "🏛"],)]
+723:             [ibtn("Создать промокод", with_owner("gadm:work_promo", owner_id), "🎟"],)]

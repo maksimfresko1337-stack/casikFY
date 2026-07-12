@@ -1,0 +1,1 @@
+'            [InlineKeyboardButton(text=f"{e(\'◀️\')} Назад", callback_data=with_owner("adm:settings", owner_id))],]\n'

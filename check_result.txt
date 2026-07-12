@@ -1,0 +1,4 @@
+Line 321: '    rows = [\n'
+Line 322: '        [ibtn("Добавить модератора", with_owner("adm:add_mod", owner_id), "➕"])]\n'
+Line 323: '    ]\n'
+Line 324: '    for m in mods:\n'

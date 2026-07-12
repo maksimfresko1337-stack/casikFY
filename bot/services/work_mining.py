@@ -28,6 +28,36 @@ _BTC_CACHE: tuple[float, float] | None = None
 _BTC_CACHE_TS = 0.0
 BTC_CACHE_TTL = 120
 
+# --- Игровой курс биткоина ---
+# Цена за 0.10 BTC: 30.000–60.000 ₽ → за 1 BTC: 300.000–600.000 ₽.
+BTC_UNIT_MIN_RUB = 30_000
+BTC_UNIT_MAX_RUB = 60_000
+BTC_GAME_RUB_KEY = "btc_game_rub_per_btc"     # цена за целый 1 BTC
+BTC_GAME_TS_KEY = "btc_game_rate_ts"
+BTC_GAME_PERIOD_SEC = 24 * 3600                # курс меняется раз в сутки
+
+
+async def get_btc_rub_rate() -> float:
+    """Игровой курс 1 BTC в рублях. Меняется раз в 24 часа.
+
+    Хранит цену за 0.10 BTC в диапазоне 30.000–60.000 ₽, а возвращает цену
+    за целый 1 BTC (×10), т.е. 300.000–600.000 ₽.
+    """
+    now = time.time()
+    rate = await db.get_runtime_ts(BTC_GAME_RUB_KEY)
+    ts = await db.get_runtime_ts(BTC_GAME_TS_KEY)
+    if rate and ts and now - ts < BTC_GAME_PERIOD_SEC:
+        return float(rate)
+    unit_price = random.randint(BTC_UNIT_MIN_RUB, BTC_UNIT_MAX_RUB)  # за 0.10 BTC
+    rate = float(unit_price * 10)  # за 1 BTC
+    await db.set_runtime_ts(BTC_GAME_RUB_KEY, rate)
+    await db.set_runtime_ts(BTC_GAME_TS_KEY, now)
+    return rate
+
+
+def fmt_btc_rub(rate_per_btc: float) -> str:
+    return fmt_money(int(rate_per_btc))
+
 
 def _default_mining() -> dict[str, Any]:
     return {
@@ -119,15 +149,28 @@ async def save_mining_fields(chat_id: int, user_id: int, data: dict[str, Any]) -
 
 
 async def mine_tick(chat_id: int, user_id: int) -> dict[str, Any]:
+    """Начислить добытые BTC за все прошедшие полные часы.
+
+    Раньше майнинг начислял лишь за один час и сбрасывал таймер, поэтому
+    «останавливался на 0.10 BTC». Теперь объём растёт за каждый прошедший час.
+    """
     data = await ensure_mining_fields(chat_id, user_id)
     now = time.time()
     last = float(data.get("last_mine_ts") or 0)
     if not mining_equipped(data):
         return data
-    if now - last >= 3600:
-        earned_btc = mining_hourly_btc(data)
-        data["pending_btc_cents"] = int(data.get("pending_btc_cents") or 0) + int(earned_btc * 100)
+    if last <= 0:
+        # Первый запуск фермы — начинаем отсчёт часов от текущего момента.
         data["last_mine_ts"] = now
+        await save_mining_fields(chat_id, user_id, data)
+        return data
+    hours = int((now - last) // 3600)
+    if hours >= 1:
+        earned_btc = mining_hourly_btc(data)
+        earned_cents = int(earned_btc * 100) * hours
+        data["pending_btc_cents"] = int(data.get("pending_btc_cents") or 0) + earned_cents
+        # Двигаем таймер ровно на отработанные часы (остаток минут сохраняется).
+        data["last_mine_ts"] = last + hours * 3600
         await save_mining_fields(chat_id, user_id, data)
     return data
 
@@ -182,7 +225,8 @@ async def withdraw_mining(chat_id: int, user_id: int) -> tuple[bool, str]:
     pending = int(data.get("pending_btc_cents") or 0)
     if pending <= 0:
         return False, "Нет накопленных BTC для вывода."
-    if random.random() < 0.5:
+    # Отмыв денег: 80% успех, 20% провал.
+    if random.random() < 0.8:
         data["mining_btc_cents"] = int(data.get("mining_btc_cents") or 0) + pending
         data["pending_btc_cents"] = 0
         await save_mining_fields(chat_id, user_id, data)

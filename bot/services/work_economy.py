@@ -23,33 +23,42 @@ from bot.services.economy_taxes import (
 )
 from bot.services.work_game import fmt_money, fmt_usd
 
-BASE_RATE = 90.0
+BASE_RATE = 100.0
+RATE_MIN = 60.0
+RATE_MAX = 200.0
 CASINO_BUY_COST = 1_000_000_000
 CASINO_STAKE_COST = 300_000_000
 CASINO_OWNER_PCT = 10
 CASINO_STAKE_PCT = 3
 FORBES_COST = 25_000
 CUSTOM_BIZ_COST = 50_000_000
-ROBBERY_COOLDOWN = 7 * 86400
-ROBBERY_MIN = 15_000
-ROBBERY_MAX = 60_000
+# Ограбление казны: КД 6 часов, сумма 5.000–150.000
+ROBBERY_COOLDOWN = 6 * 3600
+ROBBERY_MIN = 5_000
+ROBBERY_MAX = 150_000
 INITIAL_TREASURY = 1_000_000
 
-# Реалистичные шансы: частые проигрыши, редкие крупные выигрыши
+# Множители выигрыша: x1 (возврат ставки) … x30 (редкий джекпот)
 WIN_MULTIPLIERS = [
-    (1.2, 28),
-    (1.5, 18),
-    (2.0, 10),
-    (2.5, 5),
-    (5.0, 2),
-    (30.0, 1),
+    (1.0, 34),   # возврат ставки
+    (1.5, 26),
+    (2.0, 18),
+    (3.0, 12),
+    (4.0, 8),
+    (30.0, 2),   # редкий джекпот
 ]
+# Множители проигрыша: x0 (теряет всё), x0.2, x0.5
 LOSS_MULTIPLIERS = [
-    (1.0, 45),
-    (0.5, 35),
-    (0.0, 20),
+    (0.0, 30),   # теряет всё
+    (0.2, 40),
+    (0.5, 30),
 ]
-WIN_CHANCE = 0.28
+WIN_CHANCE = 0.32
+
+# Гарантированная победа: если игрок много проиграл — рано или поздно
+# выпадает гарант x4. Частота рандомная и зависит от суммы ставок/проигрышей.
+GUARANTEE_MULT = 4.0
+GUARANTEE_MIN_STREAK = 2
 
 
 def _weighted_choice(options: list[tuple[float, int]]) -> float:
@@ -92,7 +101,8 @@ def calc_profit(player: dict, rate: float) -> tuple[int, int, int]:
 
 async def get_rate(chat_id: int) -> float:
     meta = await db.get_work_chat_meta(chat_id)
-    return float(meta.get("exchange_rate") or BASE_RATE)
+    rate = float(meta.get("exchange_rate") or BASE_RATE)
+    return max(RATE_MIN, min(RATE_MAX, rate))
 
 
 async def distribute_casino_loss(chat_id: int, loser_id: int, loss: int) -> int:
@@ -136,15 +146,35 @@ async def play_casino(chat_id: int, user_id: int, bet: int) -> tuple[str, int] |
 
     prev_wins = int(player.get("casino_wins") or 0)
     prev_losses = int(player.get("casino_losses") or 0)
+    loss_streak = int(player.get("casino_loss_streak") or 0)
 
-    win_roll = random.random() < WIN_CHANCE
+    # Гарант: чем дольше и больше игрок проигрывает, тем выше шанс форс-победы x4.
+    # Частота рандомная и зависит от суммы ставок и накопленного минуса.
+    net_lost = max(
+        0,
+        int(player.get("casino_total_lost") or 0) - int(player.get("casino_total_won") or 0),
+    )
+    guarantee_p = 0.0
+    if loss_streak >= GUARANTEE_MIN_STREAK:
+        guarantee_p = min(
+            0.85,
+            0.12 * (loss_streak - GUARANTEE_MIN_STREAK + 1)
+            + (net_lost / (bet * 20 + 1)) * 0.10,
+        )
+    guaranteed = guarantee_p > 0 and random.random() < guarantee_p
+
     tax = 0
     net_payout = 0
     loss = 0
     mult = 0.0
 
+    if guaranteed:
+        win_roll = True
+    else:
+        win_roll = random.random() < WIN_CHANCE
+
     if win_roll:
-        mult = _weighted_choice(WIN_MULTIPLIERS)
+        mult = GUARANTEE_MULT if guaranteed else _weighted_choice(WIN_MULTIPLIERS)
         payout = int(bet * mult)
         net_win = max(0, payout - bet)
         tax = casino_win_tax(net_win)
@@ -167,11 +197,9 @@ async def play_casino(chat_id: int, user_id: int, bet: int) -> tuple[str, int] |
     else:
         mult = _weighted_choice(LOSS_MULTIPLIERS)
         if mult == 0.0:
-            loss = bet
-        elif mult == 1.0:
-            loss = bet
+            loss = bet          # x0 — теряет всё
         else:
-            loss = int(bet * mult)
+            loss = int(bet * mult)  # x0.2 → 20%, x0.5 → 50%
         await distribute_casino_loss(chat_id, user_id, loss)
         delta = -loss
         result = "проигрыш"
@@ -251,33 +279,16 @@ async def casino_stats_text(chat_id: int, user_id: int) -> str:
     return "".join(lines)
 
 
-async def _fetch_usd_rub_rate() -> float | None:
-    """Курс USD/RUB (CoinGecko tether proxy или open.er-api.com)."""
-    import aiohttp
-
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                "https://open.er-api.com/v6/latest/USD",
-                timeout=aiohttp.ClientTimeout(total=12),
-            ) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    rub = float(data.get("rates", {}).get("RUB", 0))
-                    if rub > 0:
-                        return rub
-    except Exception:
-        pass
-    return None
-
-
 async def tick_exchange_rates(bot) -> None:
-    """Динамический курс $ — обновление из API каждые 10 минут."""
+    """Игровой динамический курс $ (60–200 ₽).
+
+    Курс полностью игровой (без внешнего API): случайное блуждание с трендом,
+    периодические «заморозки» (курс временно держится) и редкие резкие
+    спады/подъёмы. Обновление не чаще раза в ~10 минут.
+    """
     from bot.services.chat_approvals import all_chat_ids
 
     now = time.time()
-    api_rate = await _fetch_usd_rub_rate()
-    base = api_rate if api_rate else BASE_RATE
 
     for chat_id in all_chat_ids():
         meta = await db.get_work_chat_meta(chat_id)
@@ -286,38 +297,57 @@ async def tick_exchange_rates(bot) -> None:
         trend = int(meta.get("rate_trend") or 0)
         vol = float(meta.get("rate_volatility") or 0.5)
         history = meta.get("rate_history", "")
+        frozen_until = float(meta.get("rate_frozen_until") or 0)
 
-        if now - last_tick >= 600:
-            if api_rate:
-                rate = max(30.0, min(200.0, api_rate + random.gauss(0, 0.8)))
-            else:
-                if random.random() < 0.08:
-                    trend += random.randint(-1, 1)
-                    trend = max(-3, min(3, trend))
-                vol = max(0.1, min(2.0, vol + random.uniform(-0.02, 0.02)))
-                drift = trend * vol * 0.08
-                noise = random.gauss(0, vol * 0.015) * BASE_RATE
-                rate = max(30.0, min(200.0, rate + drift + noise))
-            history_parts = (history or "").split(",")
-            history_parts.append(f"{int(now)}:{rate:.2f}")
-            while len(history_parts) > 120:
-                history_parts.pop(0)
-            history = ",".join(history_parts)
+        if now - last_tick < 600:
+            continue
+
+        # Заморозка: курс держится, пока не истечёт срок.
+        if frozen_until and now < frozen_until:
             await db.set_work_exchange_rate(
-                chat_id, rate, event=False, trend=trend, volatility=vol, history=history
+                chat_id, rate, trend=trend, volatility=vol,
+                history=history, frozen_until=frozen_until,
             )
             continue
 
-        last_event = meta.get("last_rate_event")
-        if last_event and now - float(last_event) < 7200:
-            continue
-        if random.random() > 0.04:
-            continue
-        event_mult = random.uniform(0.92, 1.08)
-        rate = max(30.0, min(200.0, rate * event_mult))
-        trend = trend + (1 if event_mult > 1 else -1)
+        event = False
+        roll = random.random()
+        if roll < 0.05:
+            # Резкий скачок (спайк) вверх или вниз.
+            spike = random.uniform(0.15, 0.35)
+            direction = 1 if random.random() < 0.5 else -1
+            rate = rate * (1 + direction * spike)
+            trend = max(-3, min(3, trend + direction))
+            event = True
+        elif roll < 0.10:
+            # Заморозка курса на 1–4 часа.
+            frozen_until = now + random.randint(1, 4) * 3600
+        else:
+            # Обычное блуждание с трендом.
+            if random.random() < 0.15:
+                trend += random.randint(-1, 1)
+                trend = max(-3, min(3, trend))
+            vol = max(0.2, min(2.5, vol + random.uniform(-0.05, 0.05)))
+            drift = trend * vol * 0.6
+            noise = random.gauss(0, vol) * 1.5
+            rate = rate + drift + noise
+
+        rate = max(RATE_MIN, min(RATE_MAX, rate))
+        # У границ разворачиваем тренд, чтобы курс не «залипал».
+        if rate <= RATE_MIN + 1:
+            trend = abs(trend) or 1
+        elif rate >= RATE_MAX - 1:
+            trend = -(abs(trend) or 1)
+
+        history_parts = (history or "").split(",")
+        history_parts.append(f"{int(now)}:{rate:.2f}")
+        while len(history_parts) > 120:
+            history_parts.pop(0)
+        history = ",".join(p for p in history_parts if p)
+
         await db.set_work_exchange_rate(
-            chat_id, rate, event=True, trend=trend, volatility=vol, history=history
+            chat_id, rate, event=event, trend=trend, volatility=vol,
+            history=history, frozen_until=frozen_until,
         )
 
 

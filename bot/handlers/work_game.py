@@ -61,6 +61,8 @@ from bot.services.work_mining import (
     buy_mining_equipment,
     ensure_mining_fields,
     fmt_btc,
+    fmt_btc_rub,
+    get_btc_rub_rate,
     get_btc_usd_rate,
     mining_equipped,
     mining_hourly_btc,
@@ -153,6 +155,22 @@ class WorkPromoCommand(BaseFilter):
         return (message.text or "").strip().lower().startswith("р промокод")
 
 
+class WorkFarmaCommand(BaseFilter):
+    async def __call__(self, message: Message) -> bool:
+        if message.chat.type not in ("group", "supergroup"):
+            return False
+        return (message.text or "").strip().lower() in ("фарма", "ферма")
+
+
+@router.message(WorkFarmaCommand())
+async def cmd_work_farma(message: Message):
+    low = (message.text or "").strip().lower()
+    if low == "фарма":
+        await work_reply(message, "Не Фарма а ферма", parse_mode="HTML")
+    else:
+        await work_reply(message, "Не ферма а Р ферма", parse_mode="HTML")
+
+
 async def _check_work_enabled(message: Message) -> bool:
     settings = await db.get_settings(message.chat.id)
     if not work_enabled(settings):
@@ -162,7 +180,8 @@ async def _check_work_enabled(message: Message) -> bool:
 
 
 def _robbery_max_for_level(level: int) -> int:
-    return ROBBERY_MAX + max(0, level - 1) * 15_000
+    # Уровень аккаунта больше не влияет на сумму ограбления казны.
+    return ROBBERY_MAX
 
 
 async def _format_extra_label(chat_id: int, uid: int, custom, jobs) -> str:
@@ -629,16 +648,27 @@ def _biz_kb(player: dict, tier: int, owner_id: int, has_custom: bool) -> InlineK
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def _forbs_lines(chat_id: int, *, paid_note: bool = False) -> list[str]:
+async def _forbs_lines(bot, chat_id: int, *, paid_note: bool = False) -> list[str]:
     top = await db.work_forbes_top(chat_id, 10)
+    usd_rate = await get_rate(chat_id)
+    gram_rate = await get_ton_rub_rate()
     lines = [f"{e('🏆')} <b>Forbs — топ 10</b>\n"]
     if paid_note:
         lines.append(f"{e('✅')} Отображение оплачено!\n")
     if top:
         for i, row in enumerate(top, 1):
+            uid = row["user_id"]
+            balance = int(row.get("balance") or 0)
+            usd_whole = int(row.get("usd_cents") or 0) / 100
+            gram_whole = int(row.get("gram_cents") or 0) / 100
+            total_rub = balance + int(usd_whole * usd_rate) + int(gram_whole * gram_rate)
+            tag = await _user_tag(bot, chat_id, uid)
             lines.append(
-                f"{i}. <code>{row['user_id']}</code> — "
-                f"<b>{fmt_money(int(row['balance']))}</b>"
+                f"{i}. {tag}\n"
+                f"   {e('💰')} <b>{fmt_money(balance)}</b> · "
+                f"{e('💵')} <b>{fmt_usd(usd_whole)}</b> · "
+                f"{e('💎')} <b>{fmt_gram(gram_whole)}</b>\n"
+                f"   <i>(≈ {fmt_money(total_rub)})</i>"
             )
     else:
         lines.append("<i>Пока пусто. Оплатите отображение!</i>")
@@ -891,7 +921,7 @@ async def cmd_work_sub(message: Message):
         )
         return
     if sub in ("форбс", "forbs"):
-        lines = await _forbs_lines(chat_id)
+        lines = await _forbs_lines(message.bot, chat_id)
         await work_reply(message,
             "\n".join(lines),
             reply_markup=_forbs_kb(uid, player),
@@ -920,7 +950,7 @@ async def cmd_work_sub(message: Message):
             f"Казна чата: <b>{fmt_money(treasury)}</b>\n"
             f"КД ограбления: <b>{cd_text}</b>\n"
             f"<i>Риск быть пойманным — {catch}%</i>\n"
-            f"<i>Сумма: {fmt_money(ROBBERY_MIN)}–{fmt_money(rmax)} (lvl {lvl})</i>",
+            f"<i>Сумма: {fmt_money(ROBBERY_MIN)}–{fmt_money(rmax)}</i>",
             reply_markup=kb,
             parse_mode="HTML",
         )
@@ -1008,11 +1038,29 @@ async def cmd_work_sub(message: Message):
         return
     if sub == "казна":
         treasury = await db.get_work_treasury(chat_id)
+        deposited, withdrawn = await db.work_treasury_stats_24h(chat_id)
         await work_reply(message,
-            f"{e('🏛')} Казна чата: <b>{fmt_money(treasury)}</b>",
+            f"{e('🏛')} <b>Казна чата</b>\n\n"
+            f"Баланс: <b>{fmt_money(treasury)}</b>\n\n"
+            f"<blockquote>{e('📊')} <b>За последние 24 часа</b>\n"
+            f"➕ Пополнено: <b>{fmt_money(deposited)}</b>\n"
+            f"➖ Снято: <b>{fmt_money(withdrawn)}</b></blockquote>",
             reply_markup=_menu_kb(uid),
             parse_mode="HTML",
         )
+        return
+    if sub == "курс":
+        await work_reply(message, await _rates_text(chat_id), parse_mode="HTML")
+        return
+    if sub == "ты кто":
+        target_user = message.from_user
+        if message.reply_to_message and message.reply_to_message.from_user:
+            target_user = message.reply_to_message.from_user
+        text = await _who_stats_text(message.bot, chat_id, target_user)
+        await work_reply(message, text, reply_markup=_menu_kb(uid), parse_mode="HTML")
+        return
+    if sub.split()[0] in ("дать", "передать"):
+        await _handle_work_transfer(message, chat_id, uid, player)
         return
     if sub == "улучшения":
         await work_reply(message,
@@ -1021,7 +1069,7 @@ async def cmd_work_sub(message: Message):
             parse_mode="HTML",
         )
         return
-    if sub == "майнинг":
+    if sub in ("майнинг", "ферма"):
         data = await mine_tick(chat_id, uid)
         lines = [
             f"{e('⛏')} <b>Майнинг</b>",
@@ -1075,11 +1123,13 @@ def _commands_text() -> str:
         "<code>Р бизнес</code> — купить бизнес / свой бизнес\n"
         "<code>Р форбс</code> — топ богачей\n"
         "<code>Р нелегал</code> — ограбление казны\n"
-        "<code>Р казна</code> — баланс казны чата\n"
+        "<code>Р казна</code> — баланс казны + статистика за 24ч\n"
         "<code>Р улучшения</code> — улучшения\n"
         "<code>Р команды</code> — этот список\n"
-        "<code>Р майнинг</code> — майнинг BTC\n\n"
-        "<code>Курс</code> — курс $ и GRAM\n"
+        "<code>Р майнинг</code> / <code>Р ферма</code> — майнинг BTC\n"
+        "<code>Р дать</code> / <code>Р передать</code> — перевести деньги\n"
+        "<code>Р ты кто</code> — статистика игрока\n\n"
+        "<code>Курс</code> — курс $, GRAM и BTC\n"
         "<code>Обменять ₽ [сумма]</code> — купить $\n"
         "<code>Обменять $ [сумма]</code> — продать $\n"
         "<code>Обменять gram [₽]</code> — купить GRAM\n"
@@ -1089,6 +1139,146 @@ def _commands_text() -> str:
         "<code>К купить</code> — купить казино\n"
         "<code>Б инвайт</code> — reply, пригласить в свой бизнес\n"
         "<code>Р промокод [код]</code> — активировать промокод"
+    )
+
+
+async def _user_tag(bot, chat_id: int, user_id: int, user=None) -> str:
+    """HTML-тег пользователя: @username, иначе кликабельное имя, иначе ID."""
+    username = getattr(user, "username", None)
+    name = None
+    if user is not None:
+        name = getattr(user, "full_name", None) or getattr(user, "first_name", None)
+    if username is None and name is None:
+        try:
+            cm = await bot.get_chat_member(chat_id, user_id)
+            username = cm.user.username
+            name = cm.user.full_name or cm.user.first_name
+        except Exception:
+            pass
+    if username:
+        return f"@{username}"
+    if name:
+        return f'<a href="tg://user?id={user_id}">{escape_html(name)}</a>'
+    return f"<code>{user_id}</code>"
+
+
+async def _who_stats_text(bot, chat_id: int, user) -> str:
+    """Компактная статистика игрока в мини-игре «Р»."""
+    uid = user.id
+    player, tier = await _ensure(chat_id, uid)
+    tag = await _user_tag(bot, chat_id, uid, user)
+    job = job_by_level(int(player.get("job_level") or 1))
+    balance = int(player.get("balance") or 0)
+    usd = usd_display(int(player.get("usd_cents") or 0))
+    gram_cents = int(player.get("gram_cents") or 0)
+    gram = fmt_gram(gram_cents / 100) if gram_cents else "0 GRAM"
+    level = int(player.get("level") or 1)
+    won = int(player.get("casino_total_won") or 0)
+    lost = int(player.get("casino_total_lost") or 0)
+    lines = [
+        f"{e('👤')} <b>Кто такой</b> {tag}",
+        "",
+        f"{e('💼')} Работа: <b>{escape_html(job_label(job))}</b>",
+        f"{e('⭐')} Уровень: <b>{level}</b>",
+        f"{e('💰')} Баланс: <b>{fmt_money(balance)}</b> · <b>{usd}</b> · <b>{gram}</b>",
+    ]
+    biz = owned_business(tier, player.get("business_idx"))
+    custom = await db.get_custom_business(chat_id, uid)
+    if biz:
+        lines.append(f"{e('🏢')} Бизнес: <b>{escape_html(biz.title)}</b>")
+    if custom:
+        lines.append(f"{e('🏢')} Свой бизнес: <b>{escape_html(custom['name'])}</b>")
+    lines.append(
+        f"{e('🎰')} Казино: выиграно <b>{fmt_money(won)}</b>, проиграно <b>{fmt_money(lost)}</b>"
+    )
+    return "\n".join(lines)
+
+
+_TRANSFER_MIN = 1
+
+
+async def _handle_work_transfer(message: Message, chat_id: int, uid: int, player: dict) -> None:
+    """Команда «Р дать / Р передать» — перевод денег другому игроку."""
+    from bot.utils.user_resolve import resolve_user_in_chat
+
+    raw = (message.text or "").strip()
+    # Отбрасываем «Р» и глагол (дать/передать).
+    parts = raw.split()
+    tokens = parts[2:] if len(parts) >= 2 else []
+
+    target = None
+    if message.reply_to_message and message.reply_to_message.from_user:
+        target = message.reply_to_message.from_user
+
+    amount_token = None
+    target_token = None
+    for tok in tokens:
+        cleaned = tok.replace(" ", "").replace(".", "").replace("_", "").replace(",", "")
+        if cleaned.isdigit():
+            amount_token = cleaned
+        elif target is None:
+            target_token = tok
+
+    if target is None and target_token:
+        target = await resolve_user_in_chat(message.bot, chat_id, target_token)
+
+    if amount_token is None:
+        await work_reply(
+            message,
+            "Формат: reply <code>Р дать 5000</code> или <code>Р дать @user 5000</code>.",
+            reply_markup=_menu_kb(uid),
+            parse_mode="HTML",
+        )
+        return
+    if not target or target.is_bot or target.id == uid:
+        await work_reply(
+            message,
+            "Укажите получателя: ответом на сообщение или тегом (@user).",
+            reply_markup=_menu_kb(uid),
+            parse_mode="HTML",
+        )
+        return
+
+    amount = int(amount_token)
+    if amount < _TRANSFER_MIN:
+        await work_reply(message, "Сумма должна быть больше нуля.", parse_mode="HTML")
+        return
+    balance = int(player.get("balance") or 0)
+    if amount > balance:
+        await work_reply(
+            message,
+            f"Недостаточно средств. Баланс: <b>{fmt_money(balance)}</b>.",
+            parse_mode="HTML",
+        )
+        return
+
+    if not await db.work_adjust_balance(chat_id, uid, -amount):
+        await work_reply(message, "Не удалось списать средства.", parse_mode="HTML")
+        return
+    await db.ensure_work_player(chat_id, target.id)
+    await db.work_adjust_balance(chat_id, target.id, amount)
+    target_tag = await _user_tag(message.bot, chat_id, target.id, target)
+    await work_reply(
+        message,
+        f"{e('💸')} Перевод выполнен: <b>{fmt_money(amount)}</b> → {target_tag}.",
+        reply_markup=_menu_kb(uid),
+        parse_mode="HTML",
+    )
+
+
+async def _rates_text(chat_id: int) -> str:
+    """Красиво оформленное сообщение с игровыми курсами валют."""
+    rate = await get_rate(chat_id)
+    gram_rate = await get_ton_rub_rate()
+    btc_rub = await get_btc_rub_rate()
+    return (
+        f"{e('🏦')} <b>Курсы валют</b>\n\n"
+        f"<blockquote>"
+        f"{e('💵')} <b>Доллар</b> — <code>{rate:.2f} ₽</code>\n"
+        f"{e('💎')} <b>GRAM</b> — <code>{gram_rate:.2f} ₽</code>\n"
+        f"₿ <b>Биткоин</b> — <code>{fmt_btc_rub(btc_rub)}</code> <i>за 1 BTC</i>"
+        f"</blockquote>\n"
+        f"<i>Курсы игровые и динамически меняются со временем.</i>"
     )
 
 
@@ -1133,13 +1323,7 @@ async def work_text_commands(message: Message):
     uid = message.from_user.id
 
     if low == "курс":
-        rate = await get_rate(chat_id)
-        gram_rate = await get_ton_rub_rate()
-        await work_reply(message,
-            f"{e('💱')} Курс доллара: <b>{fmt_rate(rate)}</b>\n"
-            f"{e('💎')} Курс GRAM (TON): <b>{fmt_gram_rate(gram_rate)}</b>",
-            parse_mode="HTML",
-        )
+        await work_reply(message, await _rates_text(chat_id), parse_mode="HTML")
         return
 
     if low == "к старта":
@@ -1559,7 +1743,7 @@ async def work_callbacks(c: CallbackQuery, state: FSMContext):
         player, _ = await _ensure(chat_id, uid)
         await work_edit(
             c.message,
-            "\n".join(await _forbs_lines(chat_id)),
+            "\n".join(await _forbs_lines(c.bot, chat_id)),
             reply_markup=_forbs_kb(uid, player),
             parse_mode="HTML",
         )
@@ -1584,7 +1768,7 @@ async def work_callbacks(c: CallbackQuery, state: FSMContext):
         await c.answer("Вы в Forbs!")
         await work_edit(
             c.message,
-            "\n".join(await _forbs_lines(chat_id, paid_note=True)),
+            "\n".join(await _forbs_lines(c.bot, chat_id, paid_note=True)),
             reply_markup=_back_kb(uid),
             parse_mode="HTML",
         )
@@ -1615,7 +1799,7 @@ async def work_callbacks(c: CallbackQuery, state: FSMContext):
             f"Казна чата: <b>{fmt_money(treasury)}</b>\n"
             f"КД ограбления: <b>{cd_text}</b>\n"
             f"<i>Риск быть пойманным — {catch}%</i>\n"
-            f"<i>Сумма: {fmt_money(ROBBERY_MIN)}–{fmt_money(rmax)} (lvl {lvl})</i>",
+            f"<i>Сумма: {fmt_money(ROBBERY_MIN)}–{fmt_money(rmax)}</i>",
             reply_markup=kb,
             parse_mode="HTML",
         )
@@ -2326,11 +2510,14 @@ async def _execute_pvp_robbery(c: CallbackQuery, payload: dict, state: FSMContex
             [ibtn("Отбить грабителя", _cb("work:rob:pvp:fight", target_id), "🛡")]
         ]
     )
+    victim_tag = await _user_tag(c.bot, chat_id, target_id)
     try:
         sent = await c.bot.send_message(
             chat_id,
-            f"{e('🚨')} <b>{escape_html(c.from_user.first_name or 'Игрок')}</b> ограбил вас на <b>{fmt_money(amount)}</b>!\n"
-            f"У вас есть 24 часа чтобы отбить грабителя.",
+            f"{e('🚨')} {victim_tag}, вас ограбили — отбейте!\n"
+            f"<b>{escape_html(c.from_user.first_name or 'Игрок')}</b> украл у вас "
+            f"<b>{fmt_money(amount)}</b>.\n"
+            f"У вас есть 24 часа, чтобы отбить грабителя.",
             reply_to_message_id=original_message_id,
             reply_markup=kb,
             parse_mode="HTML",

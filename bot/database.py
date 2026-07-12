@@ -368,6 +368,9 @@ async def _migrate_work_schema() -> None:
         ("work_chat_meta", "treasury", "ALTER TABLE work_chat_meta ADD COLUMN treasury INTEGER DEFAULT 1000000"),
         ("work_chat_meta", "rate_trend", "ALTER TABLE work_chat_meta ADD COLUMN rate_trend INTEGER DEFAULT 0"),
         ("work_chat_meta", "rate_volatility", "ALTER TABLE work_chat_meta ADD COLUMN rate_volatility REAL DEFAULT 0.5"),
+        ("work_chat_meta", "rate_history", "ALTER TABLE work_chat_meta ADD COLUMN rate_history TEXT"),
+        ("work_chat_meta", "rate_frozen_until", "ALTER TABLE work_chat_meta ADD COLUMN rate_frozen_until REAL DEFAULT 0"),
+        ("work_players", "casino_loss_streak", "ALTER TABLE work_players ADD COLUMN casino_loss_streak INTEGER DEFAULT 0"),
         ("work_players", "casino_total_won", "ALTER TABLE work_players ADD COLUMN casino_total_won INTEGER DEFAULT 0"),
         ("work_players", "casino_total_lost", "ALTER TABLE work_players ADD COLUMN casino_total_lost INTEGER DEFAULT 0"),
         ("work_players", "casino_max_bet", "ALTER TABLE work_players ADD COLUMN casino_max_bet INTEGER DEFAULT 0"),
@@ -449,6 +452,18 @@ async def _migrate_work_schema() -> None:
         """
         CREATE INDEX IF NOT EXISTS idx_work_debts_due
             ON work_debts(due_at)
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS work_treasury_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id INTEGER NOT NULL,
+            amount INTEGER NOT NULL,
+            created_at REAL NOT NULL
+        )
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_work_treasury_ledger
+            ON work_treasury_ledger(chat_id, created_at)
         """,
     ]
     _alter_cache: dict[str, set[str]] = {}
@@ -1656,8 +1671,42 @@ async def work_rob_from_treasury(chat_id: int, user_id: int, amount: int) -> boo
             "UPDATE work_chat_meta SET treasury=treasury-? WHERE chat_id=?",
             (amount, chat_id),
         )
+        await _log_treasury_movement(db, chat_id, -amount)
         await db.commit()
         return True
+
+
+async def _log_treasury_movement(db, chat_id: int, amount: int) -> None:
+    """Записать движение казны в леджер (для статистики за 24ч)."""
+    if not amount:
+        return
+    try:
+        await db.execute(
+            "INSERT INTO work_treasury_ledger (chat_id, amount, created_at) VALUES (?, ?, ?)",
+            (chat_id, int(amount), time.time()),
+        )
+    except Exception:
+        pass
+
+
+async def work_treasury_stats_24h(chat_id: int) -> tuple[int, int]:
+    """Сумма пополнений и снятий казны за последние 24 часа: (пополнено, снято)."""
+    since = time.time() - 86400
+    async with connect_chat(chat_id) as db:
+        cur = await db.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END), 0)
+            FROM work_treasury_ledger
+            WHERE chat_id=? AND created_at >= ?
+            """,
+            (chat_id, since),
+        )
+        row = await cur.fetchone()
+        if not row:
+            return 0, 0
+        return int(row[0] or 0), int(row[1] or 0)
 
 
 async def work_clear_robbery_cd(chat_id: int, user_id: int | None = None) -> int:
@@ -1703,6 +1752,7 @@ async def work_add_treasury(chat_id: int, amount: int) -> int:
                 """,
                 (chat_id, time.time(), amount),
             )
+        await _log_treasury_movement(db, chat_id, amount)
         await db.commit()
         cur = await db.execute(
             "SELECT treasury FROM work_chat_meta WHERE chat_id=?", (chat_id,)
@@ -1719,22 +1769,24 @@ async def set_work_exchange_rate(
     trend: int | None = None,
     volatility: float | None = None,
     history: str | None = None,
+    frozen_until: float | None = None,
 ) -> None:
     now = time.time()
     async with connect_chat(chat_id) as db:
         await db.execute(
             """
-            INSERT INTO work_chat_meta (chat_id, exchange_rate, last_rate_event, last_rate_tick, rate_trend, rate_volatility, rate_history)
-            VALUES (?, ?, ?, ?, COALESCE(?, rate_trend), COALESCE(?, rate_volatility), COALESCE(?, rate_history))
+            INSERT INTO work_chat_meta (chat_id, exchange_rate, last_rate_event, last_rate_tick, rate_trend, rate_volatility, rate_history, rate_frozen_until)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(chat_id) DO UPDATE SET
                 exchange_rate=excluded.exchange_rate,
                 last_rate_event=excluded.last_rate_event,
                 last_rate_tick=excluded.last_rate_tick,
-                rate_trend=excluded.rate_trend,
-                rate_volatility=excluded.rate_volatility,
-                rate_history=excluded.rate_history
+                rate_trend=COALESCE(excluded.rate_trend, work_chat_meta.rate_trend),
+                rate_volatility=COALESCE(excluded.rate_volatility, work_chat_meta.rate_volatility),
+                rate_history=COALESCE(excluded.rate_history, work_chat_meta.rate_history),
+                rate_frozen_until=COALESCE(excluded.rate_frozen_until, work_chat_meta.rate_frozen_until)
             """,
-            (chat_id, rate, now if event else None, now, trend, volatility, history),
+            (chat_id, rate, now if event else None, now, trend, volatility, history, frozen_until),
         )
         await db.commit()
 
@@ -1744,7 +1796,7 @@ async def work_forbes_top(chat_id: int, limit: int = 10) -> list[dict]:
         db.row_factory = aiosqlite.Row
         cur = await db.execute(
             """
-            SELECT user_id, balance FROM work_players
+            SELECT user_id, balance, usd_cents, gram_cents FROM work_players
             WHERE chat_id=? AND forbes_paid=1
             ORDER BY balance DESC LIMIT ?
             """,
@@ -1967,7 +2019,7 @@ async def work_casino_record(
         cur = await db.execute(
             """
             SELECT casino_wins, casino_streak, casino_games_day, casino_day_key,
-                   casino_losses, casino_max_bet, casino_min_bet
+                   casino_losses, casino_max_bet, casino_min_bet, casino_loss_streak
             FROM work_players WHERE chat_id=? AND user_id=?
             """,
             (chat_id, user_id),
@@ -1980,15 +2032,18 @@ async def work_casino_record(
         losses = row[4] or 0
         max_bet = row[5] or 0
         min_bet = row[6] or 0
+        loss_streak = row[7] or 0
         if dk != day_key:
             games = 0
         games += 1
         if won:
             wins += 1
             streak += 1
+            loss_streak = 0
         else:
             losses += 1
             streak = 0
+            loss_streak += 1
         if bet > 0:
             max_bet = max(max_bet, bet)
             min_bet = bet if min_bet <= 0 else min(min_bet, bet)
@@ -1997,12 +2052,13 @@ async def work_casino_record(
             UPDATE work_players SET
                 casino_wins=?, casino_streak=?, casino_games_day=?,
                 casino_day_key=?, casino_last_game=?, casino_losses=?,
-                casino_max_bet=?, casino_min_bet=?, casino_last_bet=?
+                casino_max_bet=?, casino_min_bet=?, casino_last_bet=?,
+                casino_loss_streak=?
             WHERE chat_id=? AND user_id=?
             """,
             (
                 wins, streak, games, day_key, time.time(), losses,
-                max_bet, min_bet, bet if bet else None,
+                max_bet, min_bet, bet if bet else None, loss_streak,
                 chat_id, user_id,
             ),
         )

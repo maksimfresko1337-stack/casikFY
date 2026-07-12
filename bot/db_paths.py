@@ -256,6 +256,7 @@ CREATE TABLE IF NOT EXISTS work_players (
     last_earn INTEGER DEFAULT 0,
     casino_wins INTEGER DEFAULT 0,
     casino_streak INTEGER DEFAULT 0,
+    casino_loss_streak INTEGER DEFAULT 0,
     casino_games_day INTEGER DEFAULT 0,
     casino_last_game REAL,
     casino_day_key TEXT,
@@ -272,7 +273,11 @@ CREATE TABLE IF NOT EXISTS work_chat_meta (
     last_rate_event REAL,
     last_rate_tick REAL,
     casino_owner_id INTEGER,
-    treasury INTEGER DEFAULT 1000000
+    treasury INTEGER DEFAULT 1000000,
+    rate_trend INTEGER DEFAULT 0,
+    rate_volatility REAL DEFAULT 0.5,
+    rate_history TEXT,
+    rate_frozen_until REAL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS work_casino_stakes (
@@ -519,6 +524,21 @@ async def init_chat_database(chat_id: int) -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_work_game_messages_created
                 ON work_game_messages(chat_id, created_at)
+            """,
+            "ALTER TABLE work_players ADD COLUMN casino_loss_streak INTEGER DEFAULT 0",
+            "ALTER TABLE work_chat_meta ADD COLUMN rate_history TEXT",
+            "ALTER TABLE work_chat_meta ADD COLUMN rate_frozen_until REAL DEFAULT 0",
+            """
+            CREATE TABLE IF NOT EXISTS work_treasury_ledger (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id INTEGER NOT NULL,
+                amount INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            )
+            """,
+            """
+            CREATE INDEX IF NOT EXISTS idx_work_treasury_ledger
+                ON work_treasury_ledger(chat_id, created_at)
             """,
         ]
         for stmt in work_migrations:

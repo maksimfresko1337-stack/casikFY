@@ -2,7 +2,12 @@
 
 
 def exp_needed(level: int) -> int:
-    return 40 + (level - 1) * 25
+    """EXP, необходимый для перехода с текущего `level` на следующий.
+
+    Для получения 2-го уровня нужно 20 EXP (``exp_needed(1) == 20``),
+    далее требования растут линейно.
+    """
+    return 20 + (level - 1) * 20
 
 
 def apply_level_up(exp: int, level: int) -> tuple[int, int]:

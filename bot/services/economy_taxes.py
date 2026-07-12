@@ -34,11 +34,11 @@ POOR_BONUS_MAX_BALANCE = 50_000
 POOR_BONUS_AMOUNT = 45_000
 POOR_BONUS_COOLDOWN_SEC = 2 * 86400
 
-# --- PvP ограбление ---
-PVP_ROBBERY_PCT = 25
-PVP_ROBBERY_CAP = 100_000
-PVP_ROBBERY_COOLDOWN_SEC = 7 * 86400
-PVP_VICTIM_COOLDOWN_SEC = 3 * 86400
+# --- PvP ограбление (ограбление человека) ---
+PVP_ROBBERY_PCT = 10          # крадёт 10% от баланса жертвы
+PVP_ROBBERY_CAP = 100_000     # максимум за одно ограбление
+PVP_ROBBERY_COOLDOWN_SEC = 7 * 86400   # КД грабителя — 7 дней
+PVP_VICTIM_COOLDOWN_SEC = 5 * 86400    # иммунитет жертвы — 5 дней
 
 # --- Гос. работа (уровень 1) — выплата из казны ---
 GOVERNMENT_JOB_LEVEL = 1
